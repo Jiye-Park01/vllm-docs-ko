@@ -1,0 +1,69 @@
+name: Check Korean translations
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 21 * * *" # 06:17 Asia/Seoul
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - name: Check translations without editing the contributor's files
+        run: |
+          set -o pipefail
+          uv run --locked python scripts/check_translations.py --check-only | tee "$RUNNER_TEMP/translations.txt"
+      - name: Show results
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/translations.txt" ]; then
+            sed 's/^/    /' "$RUNNER_TEMP/translations.txt" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  notices:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: translation-notices-main
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - name: Compare the latest English sources and refresh warnings
+        id: refresh
+        run: |
+          set -o pipefail
+          uv run --locked python scripts/check_translations.py | tee "$RUNNER_TEMP/translations.txt"
+      - name: Publish warning changes on tracked pages
+        if: "!cancelled() && steps.refresh.outcome != 'skipped'"
+        run: |
+          if [ -f "$RUNNER_TEMP/translations.txt" ]; then
+            sed 's/^/    /' "$RUNNER_TEMP/translations.txt" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          git add -u -- ':(glob)docs/**/*.md'
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "docs: refresh translation warnings"
+          git push origin HEAD:main
